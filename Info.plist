@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>OnAirNotifierMac</string>
+	<key>CFBundleIdentifier</key>
+	<string>de.lsc-labs.OnAirNotifierMac</string>
+	<key>CFBundleName</key>
+	<string>OnAir Notifier</string>
+	<key>CFBundleDisplayName</key>
+	<string>OnAir Notifier</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>AppIcon</string>
+		</dict>
+	</dict>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.1</string>
+	<key>CFBundleVersion</key>
+	<string>2</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>OnAir Notifier erkennt, ob ein Mikrofon aktiv genutzt wird, um die OnAir-Light zu schalten.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>OnAir Notifier erkennt, ob eine Kamera aktiv genutzt wird, um die OnAir-Light zu schalten.</string>
+</dict>
+</plist>
