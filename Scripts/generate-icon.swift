@@ -124,7 +124,7 @@ func drawIcon(in rect: NSRect) {
     let centerDot = NSBezierPath(ovalIn: NSRect(x: scaled(454), y: scaled(454), width: scaled(116), height: scaled(116)))
     NSColor.white.setFill()
     centerDot.fill()
-
+    /*
     let text = "ON AIR" as NSString
     let paragraph = NSMutableParagraphStyle()
     paragraph.alignment = .center
@@ -137,4 +137,5 @@ func drawIcon(in rect: NSRect) {
             .kern: scaled(3)
         ]
     )
+    */
 }

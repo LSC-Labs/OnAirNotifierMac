@@ -5,7 +5,7 @@
 	<key>CFBundleExecutable</key>
 	<string>OnAirNotifierMac</string>
 	<key>CFBundleIdentifier</key>
-	<string>de.lsc-labs.OnAirNotifierMac</string>
+	<string>de.lsc-labs.OnAirNotifierMacOs</string>
 	<key>CFBundleName</key>
 	<string>OnAir Notifier</string>
 	<key>CFBundleDisplayName</key>

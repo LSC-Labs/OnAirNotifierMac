@@ -5,6 +5,8 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 
+
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var notificationsMenuItem: NSMenuItem!
@@ -17,6 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var blinkPhase = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        print("bundlePath:", Bundle.main.bundlePath)
+        print("bundleID:", Bundle.main.bundleIdentifier ?? "nil")
+        print("executable:", Bundle.main.executablePath ?? "nil")
+        print("icon:", Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") ?? "nil")
+
         NSApp.setActivationPolicy(.accessory)
         _ = DeviceNotificationCenter.shared
         NSApp.applicationIconImage = Bundle.main.appIconImage
@@ -987,6 +995,8 @@ private extension Double {
         self == 0 ? fallback : self
     }
 }
+
+
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
