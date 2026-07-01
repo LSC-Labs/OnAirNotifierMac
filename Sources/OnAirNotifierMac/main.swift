@@ -9,9 +9,6 @@ import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private var notificationsMenuItem: NSMenuItem!
-    private var launchAtLoginMenuItem: NSMenuItem!
-    private var showMenuBarTextMenuItem: NSMenuItem!
     private var monitor: MediaMonitor!
     private var settingsWindowController: SettingsWindowController?
     private var lastRenderedState: MediaState?
@@ -57,16 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Jetzt aktualisieren", action: #selector(refreshNow), keyEquivalent: "r"))
         menu.addItem(NSMenuItem(title: "OnAir-Light im Browser öffnen", action: #selector(openDevice), keyEquivalent: "o"))
-        notificationsMenuItem = NSMenuItem(title: "Nachrichten aktivieren", action: #selector(toggleNotifications), keyEquivalent: "n")
-        menu.addItem(notificationsMenuItem)
-        launchAtLoginMenuItem = NSMenuItem(title: "Beim Systemstart mitstarten", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-        menu.addItem(launchAtLoginMenuItem)
-        showMenuBarTextMenuItem = NSMenuItem(title: "Text in der Menüleiste anzeigen", action: #selector(toggleMenuBarText), keyEquivalent: "")
-        menu.addItem(showMenuBarTextMenuItem)
         menu.addItem(NSMenuItem(title: "Einstellungen ...", action: #selector(showSettings), keyEquivalent: ","))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Beenden", action: #selector(quit), keyEquivalent: "q"))
-        updateMenuItems()
         return menu
     }
 
@@ -75,7 +65,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateBlinkTimer(for: state)
         renderStatusItem(state)
         statusItem.menu?.item(at: 0)?.title = state.menuTitle
-        updateMenuItems()
     }
 
     private func renderStatusItem(_ state: MediaState) {
@@ -131,44 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func toggleNotifications() {
-        let enabled = !AppSettings.shared.notificationsEnabled
-
-        if enabled {
-            DeviceNotificationCenter.shared.enableNotifications { [weak self] _ in
-                self?.updateMenuItems()
-            }
-        } else {
-            AppSettings.shared.notificationsEnabled = false
-            updateMenuItems()
-        }
-    }
-
-    @objc private func toggleLaunchAtLogin() {
-        AppSettings.shared.launchAtLogin.toggle()
-        updateMenuItems()
-    }
-
-    @objc private func toggleMenuBarText() {
-        AppSettings.shared.showMenuBarText.toggle()
-        if let lastRenderedState {
-            renderStatusItem(lastRenderedState)
-        }
-        updateMenuItems()
-    }
-
-    private func updateMenuItems() {
-        guard let notificationsMenuItem else { return }
-        notificationsMenuItem.title = "Nachrichten aktivieren"
-        notificationsMenuItem.state = AppSettings.shared.notificationsEnabled ? .on : .off
-        launchAtLoginMenuItem?.state = AppSettings.shared.launchAtLogin ? .on : .off
-        showMenuBarTextMenuItem?.state = AppSettings.shared.showMenuBarText ? .on : .off
-    }
-
     @objc private func showSettings() {
         let controller = settingsWindowController ?? SettingsWindowController(settings: AppSettings.shared) { [weak self] in
             self?.monitor.refreshNow(forceNotifyDevice: true)
-            self?.updateMenuItems()
+            if let lastRenderedState = self?.lastRenderedState {
+                self?.renderStatusItem(lastRenderedState)
+            }
         }
         settingsWindowController = controller
         NSApp.activate(ignoringOtherApps: true)
@@ -928,13 +885,16 @@ final class SettingsWindowController: NSWindowController {
     private let settings: AppSettings
     private let onSave: () -> Void
     private let urlField = NSTextField()
+    private let notificationsCheckbox = NSButton(checkboxWithTitle: "Nachrichten aktivieren", target: nil, action: nil)
+    private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "Beim Systemstart mitstarten", target: nil, action: nil)
+    private let menuBarTextCheckbox = NSButton(checkboxWithTitle: "Text in der Menüleiste anzeigen", target: nil, action: nil)
 
     init(settings: AppSettings, onSave: @escaping () -> Void) {
         self.settings = settings
         self.onSave = onSave
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 150),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 250),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -953,13 +913,25 @@ final class SettingsWindowController: NSWindowController {
         guard let contentView = window?.contentView else { return }
 
         let label = NSTextField(labelWithString: "OnAir-Light URL")
-        label.frame = NSRect(x: 20, y: 96, width: 160, height: 22)
+        label.frame = NSRect(x: 20, y: 196, width: 160, height: 22)
         contentView.addSubview(label)
 
-        urlField.frame = NSRect(x: 20, y: 66, width: 420, height: 24)
+        urlField.frame = NSRect(x: 20, y: 166, width: 420, height: 24)
         urlField.stringValue = settings.baseURL
         urlField.placeholderString = "http://onairlight"
         contentView.addSubview(urlField)
+
+        notificationsCheckbox.frame = NSRect(x: 20, y: 124, width: 260, height: 24)
+        notificationsCheckbox.state = settings.notificationsEnabled ? .on : .off
+        contentView.addSubview(notificationsCheckbox)
+
+        launchAtLoginCheckbox.frame = NSRect(x: 20, y: 94, width: 260, height: 24)
+        launchAtLoginCheckbox.state = settings.launchAtLogin ? .on : .off
+        contentView.addSubview(launchAtLoginCheckbox)
+
+        menuBarTextCheckbox.frame = NSRect(x: 20, y: 64, width: 280, height: 24)
+        menuBarTextCheckbox.state = settings.showMenuBarText ? .on : .off
+        contentView.addSubview(menuBarTextCheckbox)
 
         let saveButton = NSButton(title: "Speichern", target: self, action: #selector(save))
         saveButton.bezelStyle = .rounded
@@ -969,6 +941,21 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func save() {
         settings.baseURL = urlField.stringValue
+        settings.launchAtLogin = launchAtLoginCheckbox.state == .on
+        settings.showMenuBarText = menuBarTextCheckbox.state == .on
+
+        if notificationsCheckbox.state == .on {
+            DeviceNotificationCenter.shared.enableNotifications { [weak self] _ in
+                self?.finishSave()
+            }
+        } else {
+            settings.notificationsEnabled = false
+            finishSave()
+        }
+    }
+
+    private func finishSave() {
+        notificationsCheckbox.state = settings.notificationsEnabled ? .on : .off
         onSave()
         close()
     }
