@@ -22,6 +22,30 @@ The app bundle is written to:
 OnAirNotifierMac/.build/OnAir Notifier.app
 ```
 
+To create the distribution packages (`.build/dist/OnAirNotifier.dmg` and `.build/dist/OnAirNotifier.zip`):
+
+```bash
+Scripts/package-app.sh
+```
+
+## Release
+
+Releases are built by GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)). Push a version tag:
+
+```bash
+git tag v1.0.2.0
+git push origin v1.0.2.0
+```
+
+The workflow sets the app version from the tag, builds the app, and creates the GitHub release with `OnAirNotifier.dmg` and `OnAirNotifier.zip` attached. Publishing a release on github.com works too; the packages are then added to that release. A manual run from the Actions tab only builds and keeps the packages as workflow artifacts.
+
+The latest packages are always available at:
+
+- <https://github.com/LSC-Labs/OnAirNotifierMac/releases/latest/download/OnAirNotifier.dmg>
+- <https://github.com/LSC-Labs/OnAirNotifierMac/releases/latest/download/OnAirNotifier.zip>
+
+The app is ad-hoc signed and not notarized. On macOS 15 and later, open it once, then allow it under **System Settings → Privacy & Security → Open Anyway**.
+
 ## Run
 
 Open the generated app bundle. It appears only in the macOS menu bar.

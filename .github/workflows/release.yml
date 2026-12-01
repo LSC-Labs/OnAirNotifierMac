@@ -1,0 +1,83 @@
+# Builds OnAir Notifier and attaches OnAirNotifier.dmg and OnAirNotifier.zip to a GitHub release.
+#
+# Triggers:
+#   - push of a version tag:  git tag v1.0.2.0 && git push origin v1.0.2.0
+#     -> builds and creates the release for that tag
+#   - a release published on github.com (with a new or existing tag)
+#     -> builds and attaches the packages to that release
+#   - manual run (Actions tab -> "Run workflow")
+#     -> test build only; packages are kept as workflow artifacts, no release is touched
+#
+# The app version is taken from the tag (v1.0.2.0 -> 1.0.2.0), so Info.plist and the release always match.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A release created on github.com can fire both the tag push and the release event; build each tag only once at a time.
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      TAG: ${{ github.event.release.tag_name || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - name: Set version from tag
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          VERSION="${TAG#v}"
+          VERSION="${VERSION#V}"
+          if ! [[ "${VERSION}" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]]; then
+            echo "Tag '${TAG}' is not a version tag like v1.0.2.0" >&2
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" Info.plist
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Build app
+        run: |
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          swift --version
+          Scripts/build-app.sh
+
+      - name: Package dmg and zip
+        run: Scripts/package-app.sh
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnAirNotifier-${{ github.run_number }}
+          path: |
+            .build/dist/OnAirNotifier.dmg
+            .build/dist/OnAirNotifier.zip
+
+      - name: Create or update GitHub release
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" .build/dist/OnAirNotifier.dmg .build/dist/OnAirNotifier.zip --clobber
+          else
+            gh release create "${TAG}" .build/dist/OnAirNotifier.dmg .build/dist/OnAirNotifier.zip \
+              --verify-tag \
+              --title "OnAir Notifier ${VERSION}" \
+              --generate-notes
+          fi
