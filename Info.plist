@@ -2,14 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleExecutable</key>
-	<string>OnAirNotifierMac</string>
-	<key>CFBundleIdentifier</key>
-	<string>de.lsc-labs.OnAirNotifierMacOs</string>
-	<key>CFBundleName</key>
-	<string>OnAir Notifier</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>OnAir Notifier</string>
+	<key>CFBundleExecutable</key>
+	<string>OnAirNotifierMac</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>
@@ -26,10 +24,20 @@
 			<string>AppIcon</string>
 		</dict>
 	</dict>
+	<key>CFBundleIdentifier</key>
+	<string>de.lsc-labs.OnAirNotifierMacOs</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>de</string>
+		<string>es</string>
+		<string>fr</string>
+		<string>it</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>OnAir Notifier</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<key>NSPrincipalClass</key>
-	<string>NSApplication</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.1</string>
 	<key>CFBundleVersion</key>
@@ -38,9 +46,11 @@
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>OnAir Notifier erkennt, ob ein Mikrofon aktiv genutzt wird, um die OnAir-Light zu schalten.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>OnAir Notifier erkennt, ob eine Kamera aktiv genutzt wird, um die OnAir-Light zu schalten.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>OnAir Notifier erkennt, ob ein Mikrofon aktiv genutzt wird, um die OnAir-Light zu schalten.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
 </dict>
 </plist>

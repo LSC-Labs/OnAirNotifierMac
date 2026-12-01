@@ -13,6 +13,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastRenderedState: MediaState?
     private var blinkTimer: Timer?
     private var blinkPhase = false
+    private var updateTimer: Timer?
+    private var updateURL: URL?
+
+    private let statusMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let updateMenuItem = NSMenuItem(title: "", action: #selector(openUpdatePage), keyEquivalent: "")
+    private let updateSeparator = NSMenuItem.separator()
+    private let refreshMenuItem = NSMenuItem(title: "", action: #selector(refreshNow), keyEquivalent: "r")
+    private let openDeviceMenuItem = NSMenuItem(title: "", action: #selector(openDevice), keyEquivalent: "o")
+    private let settingsMenuItem = NSMenuItem(title: "", action: #selector(showSettings), keyEquivalent: ",")
+    private let quitMenuItem = NSMenuItem(title: "", action: #selector(quit), keyEquivalent: "q")
+
+    // Menu bar apps run for weeks, so the startup check is repeated once a day.
+    private static let updateCheckInterval: TimeInterval = 24 * 60 * 60
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -23,6 +36,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.font = .systemFont(ofSize: 15, weight: .semibold)
         statusItem.button?.imagePosition = .imageLeading
         statusItem.menu = makeMenu()
+        applyTexts()
+
+        checkForUpdateIfEnabled()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: Self.updateCheckInterval, repeats: true) { [weak self] _ in
+            self?.checkForUpdateIfEnabled()
+        }
 
         monitor = MediaMonitor(
             settings: AppSettings.shared,
@@ -52,14 +71,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // The menu intentionally stays small; all persistent options live in the settings window.
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Status wird ermittelt ...", action: nil, keyEquivalent: ""))
+        menu.addItem(statusMenuItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Jetzt aktualisieren", action: #selector(refreshNow), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem(title: "OnAir-Light im Browser öffnen", action: #selector(openDevice), keyEquivalent: "o"))
-        menu.addItem(NSMenuItem(title: "Einstellungen ...", action: #selector(showSettings), keyEquivalent: ","))
+        // Only visible when a newer release was found.
+        updateMenuItem.isHidden = true
+        updateSeparator.isHidden = true
+        menu.addItem(updateMenuItem)
+        menu.addItem(updateSeparator)
+        menu.addItem(refreshMenuItem)
+        menu.addItem(openDeviceMenuItem)
+        menu.addItem(settingsMenuItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Beenden", action: #selector(quit), keyEquivalent: "q"))
+        menu.addItem(quitMenuItem)
         return menu
+    }
+
+    // Sets all menu texts in the current UI language (also called after the language was changed).
+    private func applyTexts() {
+        statusMenuItem.title = lastRenderedState?.menuTitle ?? L10n.tr(.menuStatusPending)
+        refreshMenuItem.title = L10n.tr(.menuRefresh)
+        openDeviceMenuItem.title = L10n.tr(.menuOpenDevice)
+        settingsMenuItem.title = L10n.tr(.menuSettings)
+        quitMenuItem.title = L10n.tr(.menuQuit)
+        if let latest = availableUpdateVersion {
+            updateMenuItem.title = L10n.tr(.menuUpdateAvailable, latest.description)
+        }
     }
 
     // Applies the latest camera/microphone state to the menu title and status item.
@@ -67,7 +103,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastRenderedState = state
         updateBlinkTimer(for: state)
         renderStatusItem(state)
-        statusItem.menu?.item(at: 0)?.title = state.menuTitle
+        statusMenuItem.title = state.menuTitle
+    }
+
+    // MARK: - Update check
+
+    private var availableUpdateVersion: AppVersion?
+
+    // Checks GitHub for a newer release; errors (e.g. no internet connection) are only logged.
+    private func checkForUpdateIfEnabled() {
+        guard AppSettings.shared.checkForUpdates else { return }
+        Task { @MainActor [weak self] in
+            do {
+                let result = try await UpdateChecker.check()
+                NSLog("Update check: installed \(result.installed), latest \(result.latest)")
+                self?.handleUpdateResult(result)
+            } catch {
+                NSLog("Checking for a new version failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // Shows a menu entry for a newer version and notifies once per new version.
+    private func handleUpdateResult(_ result: UpdateCheckResult) {
+        guard result.isUpdateAvailable else { return }
+        let isNewlyFound = availableUpdateVersion != result.latest
+        availableUpdateVersion = result.latest
+        updateURL = result.downloadURL
+        updateMenuItem.isHidden = false
+        updateSeparator.isHidden = false
+        applyTexts()
+
+        if isNewlyFound {
+            DeviceNotificationCenter.shared.sendUpdateAvailable(
+                title: L10n.tr(.updateNotifyTitle),
+                body: L10n.tr(.updateNotifyText, result.latest.description, result.installed.description),
+                url: result.downloadURL
+            )
+        }
+    }
+
+    @objc private func openUpdatePage() {
+        NSWorkspace.shared.open(updateURL ?? UpdateChecker.releasesPage)
     }
 
     // Uses white SF Symbols so the status item stays readable in the macOS menu bar.
@@ -126,12 +203,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showSettings() {
-        let controller = settingsWindowController ?? SettingsWindowController(settings: AppSettings.shared) { [weak self] in
-            self?.monitor.refreshNow(forceNotifyDevice: true)
-            if let lastRenderedState = self?.lastRenderedState {
-                self?.renderStatusItem(lastRenderedState)
+        let controller = settingsWindowController ?? SettingsWindowController(
+            settings: AppSettings.shared,
+            onSave: { [weak self] in
+                self?.applyTexts()
+                self?.monitor.refreshNow(forceNotifyDevice: true)
+                if let lastRenderedState = self?.lastRenderedState {
+                    self?.renderStatusItem(lastRenderedState)
+                }
+            },
+            onUpdateFound: { [weak self] result in
+                self?.handleUpdateResult(result)
             }
-        }
+        )
         settingsWindowController = controller
         NSApp.activate(ignoringOtherApps: true)
         controller.showWindow(nil)
@@ -153,8 +237,8 @@ struct MediaState: Equatable {
     }
 
     var menuTitle: String {
-        let camera = cameraActive ? "Kamera: aktiv" : "Kamera: aus"
-        let microphone = microphoneActive ? "Mikrofon: aktiv" : "Mikrofon: aus"
+        let camera = L10n.tr(cameraActive ? .statusCameraOn : .statusCameraOff)
+        let microphone = L10n.tr(microphoneActive ? .statusMicrophoneOn : .statusMicrophoneOff)
         if let lastDeviceError {
             return "\(camera), \(microphone) - \(lastDeviceError)"
         }
@@ -249,7 +333,7 @@ final class MediaMonitor {
             if refreshAll || self.lastSentMicrophone != microphone {
                 let result = await self.deviceClient.send(microphone ? .microphoneOn : .microphoneOff)
                 if case let .failure(failure) = result {
-                    error = "REST-Fehler: \(failure.localizedDescription)"
+                    error = L10n.tr(.errorRest, failure.localizedDescription)
                 } else {
                     self.lastSentMicrophone = microphone
                 }
@@ -258,7 +342,7 @@ final class MediaMonitor {
             if refreshAll || self.lastSentCamera != camera {
                 let result = await self.deviceClient.send(camera ? .cameraOn : .cameraOff)
                 if case let .failure(failure) = result {
-                    error = "REST-Fehler: \(failure.localizedDescription)"
+                    error = L10n.tr(.errorRest, failure.localizedDescription)
                 } else {
                     self.lastSentCamera = camera
                 }
@@ -330,11 +414,11 @@ final class MediaMonitor {
         guard let previous = lastObservedState else { return }
 
         if previous.cameraActive != state.cameraActive {
-            notificationCenter.send(deviceName: "Kamera", isActive: state.cameraActive, settings: settings)
+            notificationCenter.send(body: L10n.tr(state.cameraActive ? .notifyCameraOn : .notifyCameraOff), settings: settings)
         }
 
         if previous.microphoneActive != state.microphoneActive {
-            notificationCenter.send(deviceName: "Mikrofon", isActive: state.microphoneActive, settings: settings)
+            notificationCenter.send(body: L10n.tr(state.microphoneActive ? .notifyMicrophoneOn : .notifyMicrophoneOff), settings: settings)
         }
     }
 }
@@ -354,14 +438,14 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
     func enableNotifications(completion: ((Bool) -> Void)? = nil) {
         ensureAuthorization { granted in
             if granted {
-                self.sendRaw(title: "OnAir Notifier", body: "Nachrichten sind aktiviert.")
+                self.sendRaw(title: "OnAir Notifier", body: L10n.tr(.notifyEnabled))
             }
             completion?(granted)
         }
     }
 
     // Emits a device-state notification only if the user enabled notifications and macOS allows delivery.
-    func send(deviceName: String, isActive: Bool, settings: AppSettings) {
+    func send(body: String, settings: AppSettings) {
         guard settings.notificationsEnabled else { return }
 
         center.getNotificationSettings { [weak self] notificationSettings in
@@ -370,7 +454,7 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
             if notificationSettings.authorizationStatus == .notDetermined {
                 self.ensureAuthorization { granted in
                     if granted {
-                        self.sendRaw(title: "OnAir Notifier", body: "\(deviceName) ist jetzt \(isActive ? "aktiv" : "inaktiv").")
+                        self.sendRaw(title: "OnAir Notifier", body: body)
                     }
                 }
                 return
@@ -381,7 +465,7 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
                 return
             }
 
-            self.sendRaw(title: "OnAir Notifier", body: "\(deviceName) ist jetzt \(isActive ? "aktiv" : "inaktiv").")
+            self.sendRaw(title: "OnAir Notifier", body: body)
         }
     }
 
@@ -420,11 +504,24 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
+    // Announces a new version; clicking the notification opens the download page.
+    // Respects the notification setting and never asks for permission just for this.
+    func sendUpdateAvailable(title: String, body: String, url: URL) {
+        guard AppSettings.shared.notificationsEnabled else { return }
+        center.getNotificationSettings { [weak self] notificationSettings in
+            guard let self, notificationSettings.authorizationStatus.allowsDelivery else { return }
+            self.sendRaw(title: title, body: body, userInfo: [Self.urlUserInfoKey: url.absoluteString])
+        }
+    }
+
+    private static let urlUserInfoKey = "url"
+
     // Schedules a banner/list notification without attachments so macOS uses the app icon on the left.
-    private func sendRaw(title: String, body: String) {
+    private func sendRaw(title: String, body: String, userInfo: [String: String] = [:]) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        content.userInfo = userInfo
         content.sound = .default
         if #available(macOS 12.0, *) {
             content.interruptionLevel = .active
@@ -447,6 +544,22 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+
+    // Click on a notification: open the attached URL (used by the "new version" notification).
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let string = response.notification.request.content.userInfo[Self.urlUserInfoKey] as? String,
+           let url = URL(string: string) {
+            DispatchQueue.main.async {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        completionHandler()
     }
 }
 
@@ -557,8 +670,8 @@ enum OnAirError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidURL: return "Ungültige OnAir-Light URL"
-        case .badResponse: return "Unerwartete HTTP-Antwort"
+        case .invalidURL: return L10n.tr(.errorInvalidURL)
+        case .badResponse: return L10n.tr(.errorBadResponse)
         }
     }
 }
@@ -946,6 +1059,29 @@ final class AppSettings {
         }
     }
 
+    // Check GitHub for a new released version on startup (default: on, like the Windows version).
+    var checkForUpdates: Bool {
+        get {
+            if defaults.object(forKey: "checkForUpdates") == nil {
+                return true
+            }
+            return defaults.bool(forKey: "checkForUpdates")
+        }
+        set {
+            defaults.set(newValue, forKey: "checkForUpdates")
+        }
+    }
+
+    // UI language as two letter code; empty means "system default".
+    var language: String {
+        get {
+            defaults.string(forKey: "language") ?? ""
+        }
+        set {
+            defaults.set(newValue, forKey: "language")
+        }
+    }
+
     var launchAtLogin: Bool {
         get {
             SMAppService.mainApp.status == .enabled
@@ -970,26 +1106,45 @@ final class AppSettings {
     }
 }
 
-// Simple AppKit settings window for REST URL and persistent app options.
+// Simple AppKit settings window for REST URL, language, updates and persistent app options.
 final class SettingsWindowController: NSWindowController {
     private let settings: AppSettings
     private let onSave: () -> Void
-    private let urlField = NSTextField()
-    private let notificationsCheckbox = NSButton(checkboxWithTitle: "Nachrichten aktivieren", target: nil, action: nil)
-    private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "Beim Systemstart mitstarten", target: nil, action: nil)
-    private let menuBarTextCheckbox = NSButton(checkboxWithTitle: "Text in der Menüleiste anzeigen", target: nil, action: nil)
+    private let onUpdateFound: (UpdateCheckResult) -> Void
 
-    init(settings: AppSettings, onSave: @escaping () -> Void) {
+    private let urlLabel = NSTextField(labelWithString: "")
+    private let urlField = NSTextField()
+    private let notificationsCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let menuBarTextCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let languageLabel = NSTextField(labelWithString: "")
+    private let languagePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let updatesLabel = NSTextField(labelWithString: "")
+    private let checkForUpdatesCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let installedVersionLabel = NSTextField(labelWithString: "")
+    private let checkNowButton = NSButton(title: "", target: nil, action: nil)
+    private let updateResultButton = NSButton(title: "", target: nil, action: nil)
+    private let saveButton = NSButton(title: "", target: nil, action: nil)
+
+    // Download page of a new version found by "Check now".
+    private var updateURL: URL?
+    private var updateCheckTask: Task<Void, Never>?
+
+    init(
+        settings: AppSettings,
+        onSave: @escaping () -> Void,
+        onUpdateFound: @escaping (UpdateCheckResult) -> Void
+    ) {
         self.settings = settings
         self.onSave = onSave
+        self.onUpdateFound = onUpdateFound
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 250),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 410),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "OnAir Notifier Einstellungen"
         // Programmatic NSWindows default to releasing themselves on close, which over-releases under ARC
         // when the controller keeps the window around and the settings are opened a second time.
         window.isReleasedWhenClosed = false
@@ -1011,31 +1166,154 @@ final class SettingsWindowController: NSWindowController {
     private func buildContent() {
         guard let contentView = window?.contentView else { return }
 
-        let label = NSTextField(labelWithString: "OnAir-Light URL")
-        label.frame = NSRect(x: 20, y: 196, width: 160, height: 22)
-        contentView.addSubview(label)
+        urlLabel.frame = NSRect(x: 20, y: 366, width: 420, height: 22)
+        contentView.addSubview(urlLabel)
 
-        urlField.frame = NSRect(x: 20, y: 166, width: 420, height: 24)
-        urlField.stringValue = settings.baseURL
+        urlField.frame = NSRect(x: 20, y: 338, width: 420, height: 24)
         urlField.placeholderString = "http://onairlight"
         contentView.addSubview(urlField)
 
-        notificationsCheckbox.frame = NSRect(x: 20, y: 124, width: 260, height: 24)
-        notificationsCheckbox.state = settings.notificationsEnabled ? .on : .off
+        notificationsCheckbox.frame = NSRect(x: 20, y: 302, width: 420, height: 24)
         contentView.addSubview(notificationsCheckbox)
 
-        launchAtLoginCheckbox.frame = NSRect(x: 20, y: 94, width: 260, height: 24)
-        launchAtLoginCheckbox.state = settings.launchAtLogin ? .on : .off
+        launchAtLoginCheckbox.frame = NSRect(x: 20, y: 274, width: 420, height: 24)
         contentView.addSubview(launchAtLoginCheckbox)
 
-        menuBarTextCheckbox.frame = NSRect(x: 20, y: 64, width: 280, height: 24)
-        menuBarTextCheckbox.state = settings.showMenuBarText ? .on : .off
+        menuBarTextCheckbox.frame = NSRect(x: 20, y: 246, width: 420, height: 24)
         contentView.addSubview(menuBarTextCheckbox)
 
-        let saveButton = NSButton(title: "Speichern", target: self, action: #selector(save))
+        languageLabel.frame = NSRect(x: 20, y: 207, width: 130, height: 22)
+        contentView.addSubview(languageLabel)
+
+        languagePopUp.frame = NSRect(x: 150, y: 202, width: 290, height: 28)
+        contentView.addSubview(languagePopUp)
+
+        let separator = NSBox(frame: NSRect(x: 20, y: 184, width: 420, height: 1))
+        separator.boxType = .separator
+        contentView.addSubview(separator)
+
+        updatesLabel.frame = NSRect(x: 20, y: 152, width: 420, height: 22)
+        updatesLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        contentView.addSubview(updatesLabel)
+
+        checkForUpdatesCheckbox.frame = NSRect(x: 20, y: 124, width: 420, height: 24)
+        contentView.addSubview(checkForUpdatesCheckbox)
+
+        installedVersionLabel.frame = NSRect(x: 20, y: 94, width: 270, height: 22)
+        contentView.addSubview(installedVersionLabel)
+
+        checkNowButton.bezelStyle = .rounded
+        checkNowButton.target = self
+        checkNowButton.action = #selector(checkNow)
+        checkNowButton.frame = NSRect(x: 290, y: 88, width: 150, height: 32)
+        contentView.addSubview(checkNowButton)
+
+        // Looks like a label; acts as a link while a newer version is shown.
+        updateResultButton.isBordered = false
+        updateResultButton.alignment = .left
+        updateResultButton.target = self
+        updateResultButton.action = #selector(openUpdatePage)
+        updateResultButton.frame = NSRect(x: 20, y: 58, width: 420, height: 22)
+        contentView.addSubview(updateResultButton)
+
         saveButton.bezelStyle = .rounded
-        saveButton.frame = NSRect(x: 320, y: 20, width: 120, height: 32)
+        saveButton.target = self
+        saveButton.action = #selector(save)
+        saveButton.keyEquivalent = "\r"
+        saveButton.frame = NSRect(x: 290, y: 16, width: 150, height: 32)
         contentView.addSubview(saveButton)
+
+        applyTexts()
+    }
+
+    // Sets all texts in the current UI language.
+    private func applyTexts() {
+        window?.title = L10n.tr(.settingsTitle)
+        urlLabel.stringValue = L10n.tr(.settingsURL)
+        notificationsCheckbox.title = L10n.tr(.settingsNotifications)
+        launchAtLoginCheckbox.title = L10n.tr(.settingsLaunchAtLogin)
+        menuBarTextCheckbox.title = L10n.tr(.settingsMenuBarText)
+        languageLabel.stringValue = L10n.tr(.settingsLanguage)
+        updatesLabel.stringValue = L10n.tr(.settingsUpdates)
+        checkForUpdatesCheckbox.title = L10n.tr(.settingsCheckOnStartup)
+        installedVersionLabel.stringValue = L10n.tr(.settingsInstalledVersion, UpdateChecker.installedVersion.description)
+        checkNowButton.title = L10n.tr(.settingsCheckNow)
+        saveButton.title = L10n.tr(.settingsSave)
+        fillLanguagePopUp()
+    }
+
+    // Language list: system default first, then the languages by their native name.
+    private func fillLanguagePopUp() {
+        languagePopUp.removeAllItems()
+
+        let systemItem = NSMenuItem(
+            title: L10n.tr(.settingsLanguageSystem, L10n.nativeName(of: L10n.systemLanguage)),
+            action: nil,
+            keyEquivalent: ""
+        )
+        systemItem.representedObject = ""
+        languagePopUp.menu?.addItem(systemItem)
+
+        let languages = L10n.supportedLanguages.sorted {
+            L10n.nativeName(of: $0).localizedCaseInsensitiveCompare(L10n.nativeName(of: $1)) == .orderedAscending
+        }
+        for code in languages {
+            let item = NSMenuItem(title: L10n.nativeName(of: code), action: nil, keyEquivalent: "")
+            item.representedObject = code
+            languagePopUp.menu?.addItem(item)
+        }
+        selectLanguage(settings.language)
+    }
+
+    private func selectLanguage(_ code: String) {
+        let index = languagePopUp.itemArray.firstIndex { ($0.representedObject as? String) == code } ?? 0
+        languagePopUp.selectItem(at: index)
+    }
+
+    private var selectedLanguage: String {
+        languagePopUp.selectedItem?.representedObject as? String ?? ""
+    }
+
+    // "Check now": ask GitHub for the latest release and show the result.
+    @objc private func checkNow() {
+        updateCheckTask?.cancel()
+        checkNowButton.isEnabled = false
+        showUpdateResult(L10n.tr(.updateChecking), url: nil)
+
+        updateCheckTask = Task { @MainActor [weak self] in
+            do {
+                let result = try await UpdateChecker.check()
+                guard let self, !Task.isCancelled else { return }
+                if result.isUpdateAvailable {
+                    self.showUpdateResult(L10n.tr(.updateAvailable, result.latest.description), url: result.downloadURL)
+                    self.onUpdateFound(result)
+                } else {
+                    self.showUpdateResult(L10n.tr(.updateUpToDate), url: nil)
+                }
+            } catch {
+                NSLog("Checking for a new version failed: \(error.localizedDescription)")
+                guard let self, !Task.isCancelled else { return }
+                self.showUpdateResult(L10n.tr(.updateFailed, error.localizedDescription), url: nil)
+            }
+            self?.checkNowButton.isEnabled = true
+        }
+    }
+
+    private func showUpdateResult(_ text: String, url: URL?) {
+        updateURL = url
+        var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]
+        if url != nil {
+            attributes[.foregroundColor] = NSColor.linkColor
+            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        } else {
+            attributes[.foregroundColor] = NSColor.secondaryLabelColor
+        }
+        updateResultButton.attributedTitle = NSAttributedString(string: text, attributes: attributes)
+    }
+
+    @objc private func openUpdatePage() {
+        guard let updateURL else { return }
+        NSWorkspace.shared.open(updateURL)
     }
 
     // Applies checkbox values to AppSettings; enabling notifications may asynchronously ask macOS for permission.
@@ -1043,6 +1321,8 @@ final class SettingsWindowController: NSWindowController {
         settings.baseURL = urlField.stringValue
         settings.launchAtLogin = launchAtLoginCheckbox.state == .on
         settings.showMenuBarText = menuBarTextCheckbox.state == .on
+        settings.checkForUpdates = checkForUpdatesCheckbox.state == .on
+        settings.language = selectedLanguage
 
         if notificationsCheckbox.state == .on {
             DeviceNotificationCenter.shared.enableNotifications { [weak self] _ in
@@ -1055,14 +1335,21 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private func syncControlsFromSettings() {
+        applyTexts()
         urlField.stringValue = settings.baseURL
         notificationsCheckbox.state = settings.notificationsEnabled ? .on : .off
         launchAtLoginCheckbox.state = settings.launchAtLogin ? .on : .off
         menuBarTextCheckbox.state = settings.showMenuBarText ? .on : .off
+        checkForUpdatesCheckbox.state = settings.checkForUpdates ? .on : .off
+        // Keep a found update (or a running check) visible; otherwise start with an empty result line.
+        if updateURL == nil && checkNowButton.isEnabled {
+            showUpdateResult("", url: nil)
+        }
     }
 
     private func finishSave() {
         notificationsCheckbox.state = settings.notificationsEnabled ? .on : .off
+        applyTexts()
         onSave()
         close()
     }
