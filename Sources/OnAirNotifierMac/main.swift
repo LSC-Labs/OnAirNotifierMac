@@ -5,8 +5,7 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 
-
-
+// Owns the menu bar lifecycle, status rendering, and wiring between user actions and the media monitor.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var monitor: MediaMonitor!
@@ -16,12 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var blinkPhase = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApplication.shared.setActivationPolicy(.accessory)
-        print("bundlePath:", Bundle.main.bundlePath)
-        print("bundleID:", Bundle.main.bundleIdentifier ?? "nil")
-        print("executable:", Bundle.main.executablePath ?? "nil")
-        print("icon:", Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") ?? "nil")
-
         NSApp.setActivationPolicy(.accessory)
         _ = DeviceNotificationCenter.shared
         NSApp.applicationIconImage = Bundle.main.appIconImage
@@ -43,11 +36,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.start()
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    // Keep the OnAir-Light in a known inactive state when the menu bar app exits.
+    // Termination is deferred until the media-off request completed (bounded by the request timeout),
+    // otherwise the process exits before the request is ever sent.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         blinkTimer?.invalidate()
-        monitor.stop(sendMediaOff: true)
+        blinkTimer = nil
+        guard let monitor else { return .terminateNow }
+        monitor.stop(sendMediaOff: true) {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
+    // The menu intentionally stays small; all persistent options live in the settings window.
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Status wird ermittelt ...", action: nil, keyEquivalent: ""))
@@ -60,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
+    // Applies the latest camera/microphone state to the menu title and status item.
     private func render(_ state: MediaState) {
         lastRenderedState = state
         updateBlinkTimer(for: state)
@@ -67,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu?.item(at: 0)?.title = state.menuTitle
     }
 
+    // Uses white SF Symbols so the status item stays readable in the macOS menu bar.
     private func renderStatusItem(_ state: MediaState) {
         let symbolName: String
         let statusText = AppSettings.shared.showMenuBarText ? " OnAir" : ""
@@ -95,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    // Blinks while any input device is active without changing the measured media state.
     private func updateBlinkTimer(for state: MediaState) {
         if state.isAnyActive {
             if blinkTimer == nil {
@@ -116,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openDevice() {
-        guard let url = URL(string: AppSettings.shared.baseURL) else { return }
+        guard let url = URL(string: AppSettings.shared.baseURL.normalizedBaseURL) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -137,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// Immutable snapshot of the currently observed media activity plus the last REST error, if any.
 struct MediaState: Equatable {
     var cameraActive: Bool
     var microphoneActive: Bool
@@ -156,6 +162,7 @@ struct MediaState: Equatable {
     }
 }
 
+// Polls macOS media state, debounces noisy microphone transitions, and mirrors changes to OnAir-Light.
 final class MediaMonitor {
     private let settings: AppSettings
     private let deviceClient: OnAirDeviceClient
@@ -163,10 +170,14 @@ final class MediaMonitor {
     private let notificationCenter = DeviceNotificationCenter.shared
     private let onUpdate: (MediaState) -> Void
     private var timer: Timer?
-    private var lastState = MediaState(cameraActive: false, microphoneActive: false)
+    private var lastState: MediaState?
     private var lastObservedState: MediaState?
     private var lastSentCamera: Bool?
     private var lastSentMicrophone: Bool?
+    private var lastHeartbeatSentAt: Date?
+    private var deviceError: String?
+    private var isSyncingDevice = false
+    private var pendingForcedSync = false
     private var stableMicrophoneActive: Bool?
     private var pendingMicrophoneActive: Bool?
     private var pendingMicrophoneCount = 0
@@ -184,49 +195,102 @@ final class MediaMonitor {
         }
     }
 
-    func stop(sendMediaOff: Bool) {
+    // The completion runs on the main thread once the media-off request finished (or failed/timed out).
+    func stop(sendMediaOff: Bool, completion: (() -> Void)? = nil) {
         timer?.invalidate()
         timer = nil
-        if sendMediaOff {
-            Task {
-                _ = await deviceClient.send(.mediaOff)
-            }
+        guard sendMediaOff else {
+            completion?()
+            return
+        }
+        Task { @MainActor in
+            _ = await deviceClient.send(.mediaOff)
+            completion?()
         }
     }
 
+    // Performs one full polling cycle: detect devices, notify the user, then call the REST endpoints.
+    // A 10-minute heartbeat refreshes OnAir-Light even when the state did not change.
+    // Must be called on the main thread; all monitor state is only touched there.
     func refreshNow(forceNotifyDevice: Bool = false) {
         let camera = detector.isCameraActive()
         let microphone = stabilizedMicrophoneState(from: detector.isMicrophoneActive())
-        var state = MediaState(cameraActive: camera, microphoneActive: microphone)
+        let state = MediaState(cameraActive: camera, microphoneActive: microphone, lastDeviceError: deviceError)
         sendDeviceNotificationsIfNeeded(for: state)
+        publish(state)
+        syncDevice(force: forceNotifyDevice)
+    }
+
+    private func publish(_ state: MediaState) {
+        guard state != lastState else { return }
+        lastState = state
         onUpdate(state)
+    }
 
-        Task {
-            if forceNotifyDevice || lastSentMicrophone != microphone {
-                let result = await deviceClient.send(microphone ? .microphoneOn : .microphoneOff)
-                if case let .failure(error) = result {
-                    state.lastDeviceError = "REST-Fehler: \(error.localizedDescription)"
+    // Sends the current state to OnAir-Light. Only one sync runs at a time so requests can't overlap
+    // (polling is 1s, request timeout 3s) or arrive at the device out of order.
+    private func syncDevice(force: Bool) {
+        if isSyncingDevice {
+            pendingForcedSync = pendingForcedSync || force
+            return
+        }
+        guard let current = lastState else { return }
+
+        let camera = current.cameraActive
+        let microphone = current.microphoneActive
+        let refreshAll = force || shouldSendHeartbeat()
+        guard refreshAll || lastSentMicrophone != microphone || lastSentCamera != camera else { return }
+
+        isSyncingDevice = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var error: String?
+
+            if refreshAll || self.lastSentMicrophone != microphone {
+                let result = await self.deviceClient.send(microphone ? .microphoneOn : .microphoneOff)
+                if case let .failure(failure) = result {
+                    error = "REST-Fehler: \(failure.localizedDescription)"
                 } else {
-                    lastSentMicrophone = microphone
+                    self.lastSentMicrophone = microphone
                 }
             }
 
-            if forceNotifyDevice || lastSentCamera != camera {
-                let result = await deviceClient.send(camera ? .cameraOn : .cameraOff)
-                if case let .failure(error) = result {
-                    state.lastDeviceError = "REST-Fehler: \(error.localizedDescription)"
+            if refreshAll || self.lastSentCamera != camera {
+                let result = await self.deviceClient.send(camera ? .cameraOn : .cameraOff)
+                if case let .failure(failure) = result {
+                    error = "REST-Fehler: \(failure.localizedDescription)"
                 } else {
-                    lastSentCamera = camera
+                    self.lastSentCamera = camera
                 }
             }
 
-            if state != lastState {
-                lastState = state
-                onUpdate(state)
+            if refreshAll && error == nil {
+                self.lastHeartbeatSentAt = Date()
+            }
+
+            self.deviceError = error
+            self.isSyncingDevice = false
+            if var latest = self.lastState {
+                latest.lastDeviceError = error
+                self.publish(latest)
+            }
+
+            if self.pendingForcedSync {
+                self.pendingForcedSync = false
+                self.syncDevice(force: true)
             }
         }
     }
 
+    private func shouldSendHeartbeat() -> Bool {
+        guard let lastHeartbeatSentAt else {
+            return true
+        }
+
+        return Date().timeIntervalSince(lastHeartbeatSentAt) >= settings.deviceHeartbeatInterval
+    }
+
+    // Requires repeated microphone readings before accepting a state change to avoid short system-sound spikes.
     private func stabilizedMicrophoneState(from rawValue: Bool) -> Bool {
         guard let currentStableValue = stableMicrophoneActive else {
             stableMicrophoneActive = rawValue
@@ -257,6 +321,7 @@ final class MediaMonitor {
         return currentStableValue
     }
 
+    // Sends local macOS notifications only when a stable camera or microphone state changed.
     private func sendDeviceNotificationsIfNeeded(for state: MediaState) {
         defer {
             lastObservedState = state
@@ -274,6 +339,7 @@ final class MediaMonitor {
     }
 }
 
+// Thin wrapper around UNUserNotificationCenter that keeps notification permissions and delivery in one place.
 final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = DeviceNotificationCenter()
 
@@ -284,6 +350,7 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
         center.delegate = self
     }
 
+    // Requests macOS notification permission and persists the result in AppSettings.
     func enableNotifications(completion: ((Bool) -> Void)? = nil) {
         ensureAuthorization { granted in
             if granted {
@@ -293,6 +360,7 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
+    // Emits a device-state notification only if the user enabled notifications and macOS allows delivery.
     func send(deviceName: String, isActive: Bool, settings: AppSettings) {
         guard settings.notificationsEnabled else { return }
 
@@ -300,7 +368,11 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
             guard let self else { return }
 
             if notificationSettings.authorizationStatus == .notDetermined {
-                self.enableNotifications()
+                self.ensureAuthorization { granted in
+                    if granted {
+                        self.sendRaw(title: "OnAir Notifier", body: "\(deviceName) ist jetzt \(isActive ? "aktiv" : "inaktiv").")
+                    }
+                }
                 return
             }
 
@@ -313,6 +385,7 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
+    // Normalizes the three permission states the app cares about: allowed, undecided, or blocked.
     private func ensureAuthorization(completion: @escaping (Bool) -> Void) {
         center.getNotificationSettings { [weak self] notificationSettings in
             guard let self else { return }
@@ -347,6 +420,7 @@ final class DeviceNotificationCenter: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
+    // Schedules a banner/list notification without attachments so macOS uses the app icon on the left.
     private func sendRaw(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
@@ -405,6 +479,7 @@ private extension UNAuthorizationStatus {
 }
 
 private extension NSImage {
+    // Renders SF Symbols as explicit white images because template tinting is inconsistent for status items here.
     static func whiteSymbol(named name: String, accessibilityDescription: String) -> NSImage? {
         guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: accessibilityDescription) else {
             return nil
@@ -426,6 +501,7 @@ private extension NSImage {
     }
 }
 
+// Sends the REST GET commands expected by the OnAir-Light firmware.
 final class OnAirDeviceClient {
     enum Command {
         case microphoneOn
@@ -453,6 +529,7 @@ final class OnAirDeviceClient {
         self.session = session
     }
 
+    // Builds the command URL from the configured base URL and treats only 2xx responses as success.
     func send(_ command: Command) async -> Result<Void, Error> {
         guard let url = URL(string: settings.baseURL.normalizedBaseURL + command.path) else {
             return .failure(OnAirError.invalidURL)
@@ -486,7 +563,9 @@ enum OnAirError: LocalizedError {
     }
 }
 
+// Reads CoreAudio/CoreMediaIO state and falls back to ioreg probes for camera implementations not reported there.
 final class MediaActivityDetector {
+    // Checks device-level input first, then process-level input while filtering known system notification processes.
     func isMicrophoneActive() -> Bool {
         if audioInputDevices().contains(where: { deviceID in
             isAudioInputDeviceRunning(deviceID)
@@ -501,6 +580,7 @@ final class MediaActivityDetector {
         }
     }
 
+    // Enumerates all CoreAudio devices with input streams.
     private func audioInputDevices() -> [AudioObjectID] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
@@ -679,6 +759,7 @@ final class MediaActivityDetector {
         return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
     }
 
+    // Checks whether any camera-like CoreMediaIO device is running, then probes Apple camera IORegistry classes.
     func isCameraActive() -> Bool {
         if isAnyCoreMediaIODeviceRunning() {
             return true
@@ -799,7 +880,8 @@ final class MediaActivityDetector {
 
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
@@ -807,12 +889,15 @@ final class MediaActivityDetector {
             return ""
         }
 
-        process.waitUntilExit()
+        // Drain the pipe before waiting: if the output exceeds the pipe buffer (~64 KB, easy with
+        // IOUSBHostInterface and a dock attached), ioreg blocks on write and waitUntilExit never returns.
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         return String(data: data, encoding: .utf8) ?? ""
     }
 }
 
+// Persists user preferences and wraps the macOS Login Item registration API.
 final class AppSettings {
     static let shared = AppSettings()
 
@@ -834,6 +919,10 @@ final class AppSettings {
 
     var requestTimeout: TimeInterval {
         3
+    }
+
+    var deviceHeartbeatInterval: TimeInterval {
+        10 * 60
     }
 
     var showMenuBarText: Bool {
@@ -881,6 +970,7 @@ final class AppSettings {
     }
 }
 
+// Simple AppKit settings window for REST URL and persistent app options.
 final class SettingsWindowController: NSWindowController {
     private let settings: AppSettings
     private let onSave: () -> Void
@@ -900,6 +990,9 @@ final class SettingsWindowController: NSWindowController {
             defer: false
         )
         window.title = "OnAir Notifier Einstellungen"
+        // Programmatic NSWindows default to releasing themselves on close, which over-releases under ARC
+        // when the controller keeps the window around and the settings are opened a second time.
+        window.isReleasedWhenClosed = false
         window.center()
         super.init(window: window)
         buildContent()
@@ -909,6 +1002,12 @@ final class SettingsWindowController: NSWindowController {
         nil
     }
 
+    override func showWindow(_ sender: Any?) {
+        syncControlsFromSettings()
+        super.showWindow(sender)
+    }
+
+    // Builds the form manually to keep the app dependency-free and lightweight.
     private func buildContent() {
         guard let contentView = window?.contentView else { return }
 
@@ -939,6 +1038,7 @@ final class SettingsWindowController: NSWindowController {
         contentView.addSubview(saveButton)
     }
 
+    // Applies checkbox values to AppSettings; enabling notifications may asynchronously ask macOS for permission.
     @objc private func save() {
         settings.baseURL = urlField.stringValue
         settings.launchAtLogin = launchAtLoginCheckbox.state == .on
@@ -952,6 +1052,13 @@ final class SettingsWindowController: NSWindowController {
             settings.notificationsEnabled = false
             finishSave()
         }
+    }
+
+    private func syncControlsFromSettings() {
+        urlField.stringValue = settings.baseURL
+        notificationsCheckbox.state = settings.notificationsEnabled ? .on : .off
+        launchAtLoginCheckbox.state = settings.launchAtLogin ? .on : .off
+        menuBarTextCheckbox.state = settings.showMenuBarText ? .on : .off
     }
 
     private func finishSave() {
