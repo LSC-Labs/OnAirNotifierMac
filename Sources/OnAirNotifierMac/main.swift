@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func refreshNow() {
-        monitor.refreshNow()
+        monitor.refreshNow(forceNotifyDevice: true)
     }
 
     @objc private func openDevice() {

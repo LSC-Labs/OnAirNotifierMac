@@ -82,7 +82,7 @@ enum L10n {
     private static let tables: [String: [Key: String]] = [
         "en": [
             .menuStatusPending: "Determining status ...",
-            .menuRefresh: "Refresh now",
+            .menuRefresh: "Update OnAir-Light now",
             .menuOpenDevice: "Open OnAir-Light in browser",
             .menuSettings: "Settings ...",
             .menuQuit: "Quit",
@@ -124,7 +124,7 @@ enum L10n {
         ],
         "de": [
             .menuStatusPending: "Status wird ermittelt ...",
-            .menuRefresh: "Jetzt aktualisieren",
+            .menuRefresh: "OnAir-Light jetzt aktualisieren",
             .menuOpenDevice: "OnAir-Light im Browser öffnen",
             .menuSettings: "Einstellungen ...",
             .menuQuit: "Beenden",
@@ -166,7 +166,7 @@ enum L10n {
         ],
         "es": [
             .menuStatusPending: "Determinando el estado ...",
-            .menuRefresh: "Actualizar ahora",
+            .menuRefresh: "Actualizar OnAir-Light ahora",
             .menuOpenDevice: "Abrir OnAir-Light en el navegador",
             .menuSettings: "Configuración ...",
             .menuQuit: "Salir",
@@ -208,7 +208,7 @@ enum L10n {
         ],
         "fr": [
             .menuStatusPending: "Détermination de l'état ...",
-            .menuRefresh: "Actualiser maintenant",
+            .menuRefresh: "Actualiser OnAir-Light maintenant",
             .menuOpenDevice: "Ouvrir OnAir-Light dans le navigateur",
             .menuSettings: "Paramètres ...",
             .menuQuit: "Quitter",
@@ -250,7 +250,7 @@ enum L10n {
         ],
         "it": [
             .menuStatusPending: "Determinazione dello stato ...",
-            .menuRefresh: "Aggiorna ora",
+            .menuRefresh: "Aggiorna OnAir-Light ora",
             .menuOpenDevice: "Apri OnAir-Light nel browser",
             .menuSettings: "Impostazioni ...",
             .menuQuit: "Esci",
